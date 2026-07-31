@@ -124,7 +124,7 @@ def get_destination_or_skip(source_item: Path, target_dir: Path, allow_merge: bo
     """
     Evaluates physical destination endpoints for integrity.
     Validates MD5s against pre-existing files to gracefully block duplicates,
-    or generates safe un-colliding file names (via numeric appending) during conflicts.
+    or returns the direct target path if it should be replaced.
     """
     candidate = target_dir / source_item.name
     if not candidate.exists():
@@ -133,32 +133,12 @@ def get_destination_or_skip(source_item: Path, target_dir: Path, allow_merge: bo
     if allow_merge and source_item.is_dir():
         return candidate
 
-    source_md5 = None
     if source_item.is_file() and candidate.is_file():
         source_md5 = calculate_md5(source_item)
         if source_md5 and source_md5 == calculate_md5(candidate):
             return None  # Represents an exact pre-existing copy; skip action
 
-    # Dynamic alias generation upon name collision (e.g., Folder (1))
-    stem = candidate.stem if source_item.is_file() else candidate.name
-    suffix = candidate.suffix if source_item.is_file() else ""
-    index = 1
-    
-    while True:
-        if source_item.is_file():
-            next_candidate = target_dir / f"{stem} ({index}){suffix}"
-        else:
-            next_candidate = target_dir / f"{candidate.name} ({index})"
-
-        if not next_candidate.exists():
-            return next_candidate
-
-        if source_item.is_file() and next_candidate.is_file():
-            if source_md5 is None:
-                source_md5 = calculate_md5(source_item)
-            if source_md5 and source_md5 == calculate_md5(next_candidate):
-                return None
-        index += 1
+    return candidate
 
 
 def complete_task_and_render_progress(total_items: int) -> None:
@@ -208,14 +188,19 @@ def process_item_task(item: Path, source_dest: Path, args: argparse.Namespace, l
         append_log(log_path, f"SKIPPED (MD5 matched existing): {item}")
         return result
 
+    # Check if target already exists to determine if we are replacing it
+    target_existed = target.exists()
+
     # Intercept Execution (Dry Run Evaluation)
     if args.dry_run:
         if allow_merge_dir:
-            append_log(log_path, f"DRY-RUN COPIED: {item} -> {target}")
+            action = "DRY-RUN COPIED (REPLACE)" if target_existed else "DRY-RUN COPIED"
+            append_log(log_path, f"{action}: {item} -> {target}")
             if item.is_dir(): result["copied_folders"] += 1
             else: result["copied_files"] += 1
         else:
-            append_log(log_path, f"DRY-RUN MOVED: {item} -> {target}")
+            action = "DRY-RUN MOVED (REPLACE)" if target_existed else "DRY-RUN MOVED"
+            append_log(log_path, f"{action}: {item} -> {target}")
             if item.is_dir(): result["moved_folders"] += 1
             else: result["moved_files"] += 1
         return result
@@ -236,17 +221,24 @@ def process_item_task(item: Path, source_dest: Path, args: argparse.Namespace, l
                     if child_target.exists():
                         if calculate_md5(child) == calculate_md5(child_target):
                             continue
+                        child_target.unlink()
                     shutil.copy2(child, child_target)
                     any_copied = True
             else:
                 if target.exists() and calculate_md5(item) == calculate_md5(target):
                     pass
                 else:
+                    if target.exists():
+                        if target.is_dir():
+                            shutil.rmtree(target)
+                        else:
+                            target.unlink()
                     shutil.copy2(item, target)
                     any_copied = True
 
             if any_copied:
-                append_log(log_path, f"COPIED: {item} -> {target}")
+                action = "COPIED (REPLACED)" if target_existed else "COPIED"
+                append_log(log_path, f"{action}: {item} -> {target}")
                 if item.is_dir(): result["copied_folders"] += 1
                 else: result["copied_files"] += 1
             else:
@@ -254,8 +246,14 @@ def process_item_task(item: Path, source_dest: Path, args: argparse.Namespace, l
                 if item.is_dir(): result["skipped_folders"] += 1
                 else: result["skipped_files"] += 1
         else:
+            if target.exists():
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
             shutil.move(str(item), str(target))
-            append_log(log_path, f"MOVED: {item} -> {target}")
+            action = "MOVED (REPLACED)" if target_existed else "MOVED"
+            append_log(log_path, f"{action}: {item} -> {target}")
             if item.is_dir(): result["moved_folders"] += 1
             else: result["moved_files"] += 1
             
